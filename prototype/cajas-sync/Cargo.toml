@@ -1,0 +1,9 @@
+[package]
+name = "cajas-sync"
+version = "0.1.0"
+edition = "2021"
+description = "Prototipo mínimo: precio editado en la web -> caja en vivo + caja que recupera al reconectar"
+publish = false
+
+[dependencies]
+serde_json = "1.0"
