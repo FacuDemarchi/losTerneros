@@ -1,5 +1,5 @@
 import type { TicketItem, Client } from '../types'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ClientSelectionModal } from './ClientSelectionModal'
 import { Trash2 } from 'lucide-react'
 import { formatMoney } from '../utils/format'
@@ -15,6 +15,8 @@ type TicketPanelProps = {
   onCloseTicket?: (type?: 'normal' | 'B' | 'A', client?: Client) => void
   onSelectNormal?: () => void
   onClearTicket?: () => void
+  itemsLocked?: boolean
+  localPayment?: ReactNode
   clients?: Client[]
 }
 
@@ -48,6 +50,8 @@ export function TicketPanel({
   onCloseTicket,
   // onSelectNormal,
   onClearTicket,
+  itemsLocked = false,
+  localPayment,
   clients = []
 }: TicketPanelProps) {
   const [isClientModalOpen, setIsClientModalOpen] = useState(false)
@@ -77,7 +81,8 @@ export function TicketPanel({
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             {onClearTicket && items.length > 0 && (
                 <button 
-                    className="ticket-clear-button" 
+                    className="ticket-clear-button"
+                    disabled={itemsLocked}
                     onClick={() => {
                         if(window.confirm('¿Estás seguro de vaciar el ticket?')) {
                             onClearTicket()
@@ -116,9 +121,9 @@ export function TicketPanel({
               <div className="ticket-row" key={item.productId}>
                 <div
                   className="ticket-cell ticket-cell-description"
-                  onClick={() => onRemoveItem(item.productId)}
-                  style={{ cursor: 'pointer' }}
-                  title="Clic para quitar ítem"
+                  onClick={itemsLocked ? undefined : () => onRemoveItem(item.productId)}
+                  style={{ cursor: itemsLocked ? 'default' : 'pointer' }}
+                  title={itemsLocked ? undefined : 'Clic para quitar ítem'}
                 >
                   {item.name}
                 </div>
@@ -144,10 +149,11 @@ export function TicketPanel({
             {totalQuantity.toFixed(3)}
           </div>
         </div>
+        {localPayment}
       </div>
       
-      {/* Botones móviles para cerrar ticket */}
-      <div className="mobile-ticket-actions">
+      {/* Botones móviles para cerrar ticket en la caja web */}
+      {!localPayment && <div className="mobile-ticket-actions">
         <div className="mobile-ticket-row">
             <button className="mobile-action-btn btn-close-client" onClick={() => onCloseTicket && onCloseTicket('normal')}>
                 Cerrar Cliente
@@ -161,7 +167,7 @@ export function TicketPanel({
                 Tiquet A
             </button>
         </div>
-      </div>
+      </div>}
     </div>
   )
 }

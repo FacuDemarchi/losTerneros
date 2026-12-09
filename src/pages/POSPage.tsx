@@ -8,7 +8,8 @@ import { HistoryModal } from '../components/HistoryModal'
 import { WeightInputModal } from '../components/WeightInputModal'
 import type { TicketItem, Product, ClosedTicket, Category, Client } from '../types'
 import { api } from '../services/api'
-import { readPilotCatalog, readLocalHistory, saveLocalTicket, type LocalTicket, type PilotCatalog } from '../services/pilot-prices'
+import { localTenderLabels, readPilotCatalog, readLocalHistory, saveLocalTicket,
+  type LocalTender, type LocalTicket, type LocalTicketDraft, type PilotCatalog } from '../services/pilot-prices'
 import { formatMoney } from '../utils/format'
 import '../App.css'
 
@@ -27,14 +28,16 @@ export function POSPage(props: POSPageProps) {
   }} />
 }
 
+type LocalOutcome = { phase: 'saving' | 'failed'; tender: LocalTender } | { phase: 'saved' } | null
+
 export function PilotPOSPage({ local = false }: { local?: boolean }) {
   const [ticketItems, setTicketItems] = useState<TicketItem[]>([])
   const [catalog, setCatalog] = useState<PilotCatalog | null>(null)
-  const [status, setStatus] = useState('Esperando catálogo de Rust…')
-  const [outcome, setOutcome] = useState<'saving' | 'saved' | 'failed' | null>(null)
+  const [status, setStatus] = useState(local ? 'Cargando catálogo…' : 'Esperando catálogo de Rust…')
+  const [outcome, setOutcome] = useState<LocalOutcome>(null)
   const [history, setHistory] = useState<LocalTicket[] | 'error' | null>(null)
   const store = useRef<string | null>(null)
-  const pending = useRef<{ ticket: ClosedTicket; saving: boolean; saved: boolean } | null>(null)
+  const pending = useRef<{ ticket: LocalTicketDraft; saving: boolean; saved: boolean } | null>(null)
   const refresh = useCallback(async () => {
     try {
       const current = await readPilotCatalog(local)
@@ -46,8 +49,7 @@ export function PilotPOSPage({ local = false }: { local?: boolean }) {
       if (local && store.current && current.store !== store.current) throw new Error('Local distinto')
       store.current = current.store
       setCatalog(current)
-      setStatus(local ? `Catálogo local de Rust · Local ${current.store}`
-        : `Precios de Rust · Local ${current.store} · PID ${current.pid}`)
+      setStatus(local ? '' : `Precios de Rust · Local ${current.store} · PID ${current.pid}`)
       return current
     } catch {
       if (local) setCatalog(null)
@@ -58,18 +60,19 @@ export function PilotPOSPage({ local = false }: { local?: boolean }) {
   }, [local])
   useEffect(() => { void refresh() }, [refresh])
 
-  async function recordTicket(ticket: ClosedTicket) {
-    if (!store.current || pending.current?.saving || pending.current?.saved) return
-    const draft = pending.current ??= { ticket, saving: false, saved: false }
+  async function recordLocalTicket(tender: LocalTender, items: TicketItem[]) {
+    if (!store.current || pending.current?.saving || pending.current?.saved ||
+      (pending.current && pending.current.ticket.tender !== tender)) return
+    const draft = pending.current ??= { ticket: { id: crypto.randomUUID(), items, tender }, saving: false, saved: false }
     draft.saving = true
-    setOutcome('saving')
+    setOutcome({ phase: 'saving', tender })
     try {
       await saveLocalTicket(store.current, draft.ticket)
       draft.saved = true
       setTicketItems([])
-      setOutcome('saved')
+      setOutcome({ phase: 'saved' })
     } catch {
-      setOutcome('failed')
+      setOutcome({ phase: 'failed', tender })
     } finally {
       draft.saving = false
     }
@@ -92,9 +95,10 @@ export function PilotPOSPage({ local = false }: { local?: boolean }) {
       setOutcome(null)
       setTicketItems(update)
     } : setTicketItems}
-    closedTickets={[]} recordTicket={local ? recordTicket : undefined}
-    pilot={{ status, refresh, unavailable: () => setStatus('El producto no está disponible en el catálogo de Rust.'),
-      local: local ? { outcome, history, refreshHistory } : undefined }} />
+    closedTickets={[]}
+    pilot={{ status, refresh, unavailable: () => setStatus(local ? 'El producto no está disponible en el catálogo local.'
+      : 'El producto no está disponible en el catálogo de Rust.'),
+      local: local ? { outcome, history, refreshHistory, recordTicket: recordLocalTicket } : undefined }} />
 }
 
 interface CashierProps extends POSPageProps {
@@ -107,15 +111,19 @@ interface CashierProps extends POSPageProps {
     refresh: () => Promise<PilotCatalog | null>
     unavailable: () => void
     local?: {
-      outcome: 'saving' | 'saved' | 'failed' | null
+      outcome: LocalOutcome
       history: LocalTicket[] | 'error' | null
       refreshHistory: () => void
+      recordTicket: (tender: LocalTender, items: TicketItem[]) => void
     }
   }
 }
 
 function Cashier({ categories, isOffline, ticketItems, setTicketItems, closedTickets, recordTicket, pilot }: CashierProps) {
   const isPilot = !!pilot
+  const local = pilot?.local
+  const outcome = local?.outcome
+  const itemsLocked = outcome?.phase === 'saving' || outcome?.phase === 'failed'
   const visibleCategories = useMemo(
     () => categories.filter(c => !c.disabled).map(cat => ({
       ...cat,
@@ -129,6 +137,7 @@ function Cashier({ categories, isOffline, ticketItems, setTicketItems, closedTic
   const [isHistoryOpen, setIsHistoryOpen] = useState(false)
   const [weighingProduct, setWeighingProduct] = useState<Product | null>(null)
   const pricingLine = useRef(false)
+  const [localPricing, setLocalPricing] = useState(false)
 
   // El historial de ventas se mantiene puramente local en el dispositivo
   useEffect(() => {
@@ -185,6 +194,7 @@ function Cashier({ categories, isOffline, ticketItems, setTicketItems, closedTic
   async function quoteProduct(product: Product) {
     if (!pilot || pricingLine.current) return null
     pricingLine.current = true
+    if (local) setLocalPricing(true)
     try {
       const catalog = await pilot.refresh()
       if (!catalog) return null
@@ -195,11 +205,12 @@ function Cashier({ categories, isOffline, ticketItems, setTicketItems, closedTic
       return null
     } finally {
       pricingLine.current = false
+      if (local) setLocalPricing(false)
     }
   }
 
   async function handleProductClick(product: Product) {
-    if (isPilot && pricingLine.current) return
+    if (itemsLocked || (isPilot && pricingLine.current)) return
     if (product.unitType === 'weight') {
         setWeighingProduct(product)
         return
@@ -241,7 +252,7 @@ function Cashier({ categories, isOffline, ticketItems, setTicketItems, closedTic
 
   async function handleWeightConfirm(weight: number) {
       let product = weighingProduct
-      if (!product) return
+      if (!product || itemsLocked) return
       if (pilot) {
         if (pricingLine.current || !Number.isFinite(weight) || weight <= 0) return
         setWeighingProduct(null)
@@ -307,7 +318,7 @@ function Cashier({ categories, isOffline, ticketItems, setTicketItems, closedTic
   }
 
   function handleCloseTicket(type: 'normal' | 'B' | 'A' = 'normal', client?: Client) {
-    if (!recordTicket || ticketItems.length === 0 || (pilot?.local && pricingLine.current)) return
+    if (!recordTicket || ticketItems.length === 0) return
 
     const newTicket: ClosedTicket = {
       id: crypto.randomUUID(),
@@ -319,6 +330,10 @@ function Cashier({ categories, isOffline, ticketItems, setTicketItems, closedTic
     }
 
     recordTicket(newTicket)
+  }
+
+  function handleLocalClose(tender: LocalTender) {
+    if (ticketItems.length && !pricingLine.current && !weighingProduct) local?.recordTicket(tender, ticketItems)
   }
 
   function handleRemoveItem(productId: string) {
@@ -361,21 +376,13 @@ function Cashier({ categories, isOffline, ticketItems, setTicketItems, closedTic
   }
 
   return (
-    <div className={isPilot ? 'pos-root pilot-cashier' : 'pos-root'}>
+    <div className={`pos-root${isPilot ? ' pilot-cashier' : ''}${local ? ' local-cashier' : ''}`}>
       <div className="pos-main">
-        {pilot && <div>
+        {pilot && !local && <div>
           <style>{'.pilot-cashier .mobile-ticket-actions { display: none }'}</style>
           <strong>Piloto local · Ticket de prueba sin venta</strong>
           <p role="status">{pilot.status}</p>
-          <button className={pilot.local ? 'local-refresh' : undefined} onClick={() => void pilot.refresh()}>Actualizar catálogo</button>
-          {pilot.local && <>
-            {' '}<button className="local-close" disabled={!ticketItems.length || pilot.local.outcome === 'saving'}
-              onClick={() => handleCloseTicket()}>
-              {pilot.local.outcome === 'failed' ? 'Reintentar guardado' : 'Cerrar ticket de prueba'}
-            </button>
-            {pilot.local.outcome === 'saved' && <p className="local-close-result" role="status">Ticket de prueba guardado localmente.</p>}
-            {pilot.local.outcome === 'failed' && <p role="alert">No se pudo guardar el ticket local. El ticket sigue abierto.</p>}
-          </>}
+          <button onClick={() => void pilot.refresh()}>Actualizar catálogo</button>
         </div>}
         <CategoryStrip
           categories={visibleCategories}
@@ -392,6 +399,11 @@ function Cashier({ categories, isOffline, ticketItems, setTicketItems, closedTic
           onProductClick={handleProductClick}
           flashingPrices={flashingPrices}
         />
+
+        {local && pilot && <div className="local-catalog-feedback">
+          <p role="status" hidden={!pilot.status}>{pilot.status}</p>
+          <button className="local-refresh" onClick={() => void pilot.refresh()}>Actualizar catálogo</button>
+        </div>}
 
         {!isPilot && <BottomControls
             onCloseTicket={handleCloseTicket}
@@ -416,6 +428,20 @@ function Cashier({ categories, isOffline, ticketItems, setTicketItems, closedTic
           onCloseTicket={isPilot ? undefined : handleCloseTicket}
           onSelectNormal={handleSelectNormal}
           onClearTicket={handleClearTicket}
+          itemsLocked={itemsLocked}
+          localPayment={local && <div className="local-payment-actions" aria-busy={outcome?.phase === 'saving'}>
+            {(Object.keys(localTenderLabels) as LocalTender[]).map(tender => (
+              <button key={tender} type="button" onClick={() => handleLocalClose(tender)}
+                disabled={!ticketItems.length || localPricing || !!weighingProduct || outcome?.phase === 'saving' ||
+                  (outcome?.phase === 'failed' && outcome.tender !== tender)}>
+                {outcome?.phase === 'failed' && outcome.tender === tender
+                  ? `Reintentar (${localTenderLabels[tender]})` : localTenderLabels[tender]}
+              </button>
+            ))}
+            {outcome?.phase === 'saving' && <p role="status">Guardando ticket…</p>}
+            {outcome?.phase === 'saved' && <p className="local-close-result" role="status">Ticket guardado localmente.</p>}
+            {outcome?.phase === 'failed' && <p role="alert">No se pudo guardar el ticket local. El ticket sigue abierto.</p>}
+          </div>}
           clients={clients}
         />
       </div>
@@ -433,6 +459,7 @@ function Cashier({ categories, isOffline, ticketItems, setTicketItems, closedTic
                 : pilot.local.history.map(ticket => <article className="history-item local-history-ticket" key={ticket.id}>
                   <strong className="local-history-total">Local {ticket.store} · ${formatMoney(ticket.total)}</strong>
                   <div className="local-history-reference">Ticket {ticket.id.slice(0, 8)}</div>
+                  <div className="local-history-tender">{ticket.tender ? localTenderLabels[ticket.tender] : 'Medio no registrado'}</div>
                   {ticket.items.map(item => <div className="local-history-line" key={item.productId}>
                     {item.name} · {item.quantity.toFixed(item.unitType === 'weight' ? 3 : 0)} {item.unitType === 'weight' ? 'kg' : 'un.'} × ${formatMoney(item.pricePerUnit)}
                   </div>)}

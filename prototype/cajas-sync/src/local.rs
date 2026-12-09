@@ -63,8 +63,8 @@ fn history(dir: &Path) -> Reply {
     Ok(json!(tickets))
 }
 
-fn committed(dir: &Path, ticket: Value, items: &Value) -> Reply {
-    if &ticket["items"] != items { return Err(409); }
+fn committed(dir: &Path, ticket: Value, items: &Value, tender: Option<&str>) -> Reply {
+    if &ticket["items"] != items || ticket["tender"].as_str() != tender { return Err(409); }
     // A retry also syncs the directory if the response or a preceding sync failed.
     File::open(dir).and_then(|file| file.sync_all()).map_err(|_| STORAGE)?;
     Ok(ticket)
@@ -76,12 +76,17 @@ fn close(root: &Path, dir: &Path, store: &str, state: &PriceState) -> Reply {
     let id = text(&input["id"]).filter(|id| id.len() == 36 && id.bytes().enumerate().all(|(i, b)|
         if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() })).ok_or(400u16)?;
     let items = &input["items"];
+    let tender = match input.get("tender") {
+        None => None, // Only exact replays of pre-tender tickets may omit it.
+        Some(value) => Some(value.as_str().filter(|t| matches!(*t, "cash" | "card")).ok_or(400u16)?),
+    };
     let path = dir.join(format!("{id}.json"));
     match File::open(&path) {
-        Ok(file) => return committed(dir, read_ticket(file)?, items),
+        Ok(file) => return committed(dir, read_ticket(file)?, items, tender),
         Err(err) if err.kind() == io::ErrorKind::NotFound => (),
         Err(_) => return Err(STORAGE),
     }
+    let tender = tender.ok_or(400u16)?;
     let mut total = 0.0;
     let mut seen = HashSet::new();
     let prices = state.prices();
@@ -100,16 +105,16 @@ fn close(root: &Path, dir: &Path, store: &str, state: &PriceState) -> Reply {
     if !total.is_finite() { return Err(400); }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| STORAGE)?;
     let ticket = json!({"id": id, "timestamp": now.as_millis() as u64, "store": store,
-        "type": "normal", "items": items, "total": total});
+        "type": "normal", "items": items, "total": total, "tender": tender});
     fs::create_dir_all(dir).and_then(|_| File::open(root)?.sync_all()).map_err(|_| STORAGE)?;
     let temp = dir.join(format!("{id}-{}-{}.tmp", std::process::id(), now.as_nanos()));
     let mut file = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|_| STORAGE)?;
     let result = (|| {
         file.write_all(ticket.to_string().as_bytes()).and_then(|_| file.sync_all()).map_err(|_| STORAGE)?;
         match fs::hard_link(&temp, &path) {
-            Ok(()) => committed(dir, ticket, items),
+            Ok(()) => committed(dir, ticket, items, Some(tender)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists =>
-                committed(dir, read_ticket(File::open(path).map_err(|_| STORAGE)?)?, items),
+                committed(dir, read_ticket(File::open(path).map_err(|_| STORAGE)?)?, items, Some(tender)),
             Err(_) => Err(STORAGE),
         }
     })();

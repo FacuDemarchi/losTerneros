@@ -6,7 +6,11 @@ export interface PilotCatalog {
   categories: Category[]
 }
 
-export type LocalTicket = ClosedTicket & { store: string }
+export type LocalTender = 'cash' | 'card'
+export type LocalTicketDraft = Pick<ClosedTicket, 'id' | 'items'> & { tender: LocalTender }
+export type LocalTicket = ClosedTicket & { store: string; tender?: LocalTender }
+
+export const localTenderLabels: Record<LocalTender, string> = { cash: 'Efectivo', card: 'Tarjeta' }
 
 const request = (path: string, init?: RequestInit) => fetch(`/__caja/${path}`, {
   cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(3000), ...init,
@@ -23,13 +27,13 @@ export async function readPilotCatalog(local = false): Promise<PilotCatalog | nu
   return data
 }
 
-export async function saveLocalTicket(store: string, { id, items }: ClosedTicket) {
+export async function saveLocalTicket(store: string, { id, items, tender }: LocalTicketDraft) {
   const response = await request('close', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, store, items }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, store, items, tender }),
   })
   if (!response.ok) throw new Error('Ticket no confirmado')
   const ticket: LocalTicket = await response.json()
-  if (ticket.id !== id || ticket.store !== store) throw new Error('Ticket no confirmado')
+  if (ticket.id !== id || ticket.store !== store || ticket.tender !== tender) throw new Error('Ticket no confirmado')
 }
 
 export async function readLocalHistory(): Promise<LocalTicket[]> {

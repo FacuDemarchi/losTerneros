@@ -58,23 +58,30 @@ node prototype/cajas-sync/scripts/pilot.mjs "$target/debug/caja" --local "$data"
 
 Abra la URL `127.0.0.1` que imprime el lanzador (ruta `/caja-local`) en un
 perfil descartable de Firefox. Pulse «Corte prueba», confirme `0.500` kg y
-verifique `5.000,00`. Pulse «Cerrar ticket de prueba», luego termine el lanzador
-con Ctrl+C. Reinicie con el **mismo directorio** `data` y abra la URL nueva.
-«Ver Historial» muestra un ticket del `local-prueba` con el producto, peso,
-precio por kg y total originales. En pantalla chica, abra «Ver Ticket» para
-llegar al historial.
+verifique `5.000,00`. Debajo de «Total Kg/Uni» en el carrito, pulse «Efectivo»
+o «Tarjeta» (en pantalla chica, abra primero «Ver Ticket»). Ambos cierran por
+el mismo importe: sólo registran el medio, sin recargo ni cobro externo.
+Termine el lanzador con Ctrl+C, reinicie con el **mismo directorio** `data` y
+abra la URL nueva. «Ver Historial» muestra los importes originales y el medio;
+los tickets anteriores se muestran como «Medio no registrado», sin reescribirlos.
 
 La caja lee `catalog.json` como un catálogo provisionado de solo lectura; no
 crea precios ni abre la gestión web. Si falta o no se puede leer, se muestra el
 estado correspondiente. Para cambiar el catálogo de la demo, detenga la caja y
 mantenga el mismo `storeId`; Rust guarda los tickets de ese local en el
 directorio de datos, con una copia de los precios al cierre. Si falla el guardado,
-el ticket queda abierto: corrija la causa y use «Reintentar guardado», que no
-crea un segundo ticket. Los borradores no sobreviven al reinicio.
+el ticket queda abierto. Corrija la causa y use «Reintentar» en el medio
+seleccionado; mientras tanto no se puede modificar el cierre pendiente. El
+reintento usa el mismo ID, ítems y medio, incluso si sólo se perdió la respuesta.
+Por protocolo, `close` exige `tender: "cash"` o `"card"` para tickets nuevos;
+si el ID ya existe pero cambian los ítems o el medio, devuelve `409`. Para
+reintentos de tickets anteriores sin medio se conserva la omisión. Los
+borradores no sobreviven al reinicio.
 
 Para comprobarlo con datos y perfil descartables, sin gestión ni backend:
 
 ```sh
+python3 -B prototype/cajas-sync/tests/local_tender.py "$target/debug/caja"
 node prototype/cajas-sync/tests/local_loopback.mjs "$target/debug/caja"
 ```
 
