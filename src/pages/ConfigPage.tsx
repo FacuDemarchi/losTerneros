@@ -8,11 +8,12 @@ import { DebouncedInput } from '../components/DebouncedInput'
 
 interface ConfigPageProps {
   categories: Category[]
+  onStoreCatalogLoaded: (categories: Category[]) => void
   onUpdateCategory: (category: Category) => void
   onUpdateCategories: (categories: Category[]) => void
 }
 
-export function ConfigPage({ categories, onUpdateCategory, onUpdateCategories }: ConfigPageProps) {
+export function ConfigPage({ categories, onStoreCatalogLoaded, onUpdateCategory, onUpdateCategories }: ConfigPageProps) {
   const navigate = useNavigate()
   const [isAuthenticated, setIsAuthenticated] = useState(false)
   const [username, setUsername] = useState('')
@@ -137,14 +138,14 @@ export function ConfigPage({ categories, onUpdateCategory, onUpdateCategories }:
       const userId = localStorage.getItem('pos-user-id')
       const config = await api.getConfig(storeId, userId || undefined)
       if (config && config.categories) {
-        onUpdateCategories(config.categories)
+        onStoreCatalogLoaded(config.categories)
         if (config.categories.length > 0) {
           setSelectedCategoryId(config.categories[0].id)
         } else {
           setSelectedCategoryId(undefined)
         }
       } else {
-        onUpdateCategories([])
+        onStoreCatalogLoaded([])
         setSelectedCategoryId(undefined)
       }
     } finally {
