@@ -1,8 +1,6 @@
 import { useState, useMemo, useEffect } from 'react'
 import type { ClosedTicket } from '../types'
-import { QrCode, X, ChevronDown, ChevronRight } from 'lucide-react'
-import { Scanner } from '@yudiel/react-qr-scanner'
-import { api } from '../services/api'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { formatMoney, formatDate, formatTime } from '../utils/format'
 import { ErrorBoundary } from './ErrorBoundary'
 
@@ -14,8 +12,6 @@ type HistoryModalProps = {
 
 function HistoryModalContent({ isOpen, onClose, tickets }: HistoryModalProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'A' | 'B'>('all')
-  const [isScanning, setIsScanning] = useState(false)
-  const [syncMessage, setSyncMessage] = useState('')
   const [expandedDates, setExpandedDates] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
@@ -94,57 +90,12 @@ function HistoryModalContent({ isOpen, onClose, tickets }: HistoryModalProps) {
     }))
   }
 
-  const handleScan = async (detectedCodes: any[]) => {
-      if (detectedCodes.length > 0) {
-          const url = detectedCodes[0].rawValue;
-          setIsScanning(false) // Stop scanning
-          
-          setSyncMessage('Enviando datos a: ' + url)
-          try {
-            const result = await api.syncTickets(url, tickets)
-            setSyncMessage(result.message)
-            if(result.success) setTimeout(() => setSyncMessage(''), 3000)
-          } catch (e: any) {
-             setSyncMessage('Error CRÍTICO: ' + e.toString())
-          }
-      }
-  }
-
-  if (isScanning) {
-      return (
-          <div className="history-modal-overlay">
-              <div className="scanner-container" style={{ background: 'black', width: '100%', height: '100%', position: 'relative' }}>
-                  <button 
-                    onClick={() => setIsScanning(false)}
-                    style={{ position: 'absolute', top: 20, right: 20, zIndex: 1000, background: 'white', border: 'none', borderRadius: '50%', padding: '10px' }}
-                  >
-                      <X size={24} />
-                  </button>
-                  <Scanner onScan={handleScan} />
-                  <div style={{ position: 'absolute', bottom: 50, left: 0, right: 0, textAlign: 'center', color: 'white' }}>
-                      Apunte al QR del Servidor
-                  </div>
-              </div>
-          </div>
-      )
-  }
-
   return (
     <div className="history-modal-overlay" onClick={onClose}>
       <div className="history-modal-content" onClick={(e) => e.stopPropagation()}>
         <div className="history-header">
           <h2>Tickets Cerrados</h2>
           <div style={{ display: 'flex', gap: '8px' }}>
-            {/* Botón de Sincronización QR */}
-            <button 
-                className="close-history-button"
-                onClick={() => setIsScanning(true)}
-                title="Escanear QR para enviar"
-                style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 8px' }}
-            >
-                <QrCode size={18} />
-            </button>
-
             <button
               className="close-history-button small-btn"
               style={{ backgroundColor: filterMode === 'B' ? '#ffee58' : '#fff' }}
@@ -165,12 +116,6 @@ function HistoryModalContent({ isOpen, onClose, tickets }: HistoryModalProps) {
           </div>
         </div>
         
-        {syncMessage && (
-            <div style={{ padding: '8px', backgroundColor: '#e8f5e9', color: '#2e7d32', textAlign: 'center', fontSize: '14px', marginBottom: '5px' }}>
-                {syncMessage}
-            </div>
-        )}
-
         <div className="history-list">
           {displayedTickets.length === 0 ? (
             <div className="history-empty">No hay tickets cerrados</div>
