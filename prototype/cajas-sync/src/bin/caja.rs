@@ -5,6 +5,11 @@
 //!
 //! Comandos por stdin (para que el experimento pueda cortar y reanudar el enlace
 //! sin reiniciar el proceso): `partition`, `reconnect`, `resync`, `quit`.
+//! `--pilot-catalog` habilita la consulta local de sólo lectura `catalog <id>`.
+//! `caja --local DIR catalog|history|close` no inicia ningún enlace de red.
+
+#[path = "../local.rs"]
+mod local;
 
 use cajas_sync::http::{self, Endpoint};
 use cajas_sync::model::{Change, PriceState};
@@ -14,7 +19,7 @@ use std::io::{self, BufRead, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct Catalog {
@@ -27,6 +32,8 @@ struct Session {
     id: u64,
     reconcile: bool,
     opening: bool,
+    confirmed: bool,
+    last_poll: Instant,
     fenced: bool,
     // Retain only the latest candidate while socket/GET ordering is ambiguous.
     pending: Option<Value>,
@@ -42,6 +49,7 @@ struct Args {
     /// por `GET`, sin enlace vivo. Sirve para probar que la aserción "recibió el
     /// precio en vivo" no pasa por casualidad.
     no_live: bool,
+    pilot_catalog: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -50,9 +58,14 @@ fn parse_args() -> Result<Args, String> {
     let mut store = None;
     let mut iter = std::env::args().skip(1);
     let mut no_live = false;
+    let mut pilot_catalog = false;
     while let Some(flag) = iter.next() {
         if flag == "--no-live" {
             no_live = true;
+            continue;
+        }
+        if flag == "--pilot-catalog" {
+            pilot_catalog = true;
             continue;
         }
         let value = iter
@@ -70,6 +83,7 @@ fn parse_args() -> Result<Args, String> {
         base: base.ok_or("falta --base")?,
         store: store.ok_or("falta --store")?,
         no_live,
+        pilot_catalog,
     })
 }
 
@@ -150,6 +164,9 @@ fn publish_get(
             // This snapshot jumped ahead of the socket's known position.
             live.fenced = true;
         }
+    }
+    if let Some(live) = &mut current.live {
+        live.confirmed = matches!(&change, Change::Applied { .. });
     }
     current.revision += 1;
     emit(report(name, "resync", store, "GET /api/config", &current.state, &change));
@@ -278,6 +295,16 @@ fn reconcile_command(
 }
 
 fn main() {
+    let mut invocation = std::env::args_os().skip(1);
+    if invocation.next().is_some_and(|flag| flag == "--local") {
+        if let (Some(dir), Some(command), None) = (invocation.next(), invocation.next(), invocation.next()) {
+            if let Some(command @ ("catalog" | "history" | "close")) = command.to_str() {
+                return local::run(std::path::Path::new(&dir), command);
+            }
+        }
+        eprintln!("Uso: caja --local DIR catalog|history|close");
+        std::process::exit(2);
+    }
     let (tx, rx) = mpsc::channel();
     OUTPUT.set(tx).unwrap();
     let writer = thread::spawn(move || {
@@ -301,6 +328,11 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    if args.pilot_catalog && !endpoint.base().starts_with("http://127.0.0.1:") {
+        eprintln!("caja: el catálogo piloto requiere 127.0.0.1");
+        std::process::exit(2);
+    }
 
     let mut state = PriceState::new();
     let partitioned = Arc::new(AtomicBool::new(false));
@@ -369,6 +401,23 @@ fn main() {
             }
             "quit" => break,
             "" => {}
+            command if args.pilot_catalog && command.starts_with("catalog ") => {
+                let Ok(request_id) = command[8..].parse::<u64>() else {
+                    emit(json!({ "caja": args.name, "event": "unknown_command", "detail": command }));
+                    continue;
+                };
+                let current = state.0.lock().unwrap();
+                // A snapshot from a prior session is not confirmation. Bound
+                // silence by Engine.IO's default ping interval + timeout.
+                let ready = current.live.as_ref().is_some_and(|live| {
+                    live.confirmed && !live.reconcile && live.last_poll.elapsed() < Duration::from_secs(45)
+                });
+                emit(json!({
+                    "caja": args.name, "event": "pilot_catalog", "pid": std::process::id(),
+                    "store": args.store, "requestId": request_id,
+                    "categories": ready.then(|| current.state.categories()),
+                }));
+            }
             other => emit(json!({ "caja": args.name, "event": "unknown_command", "detail": other })),
         }
     }
@@ -417,6 +466,8 @@ fn run_live_link(
                     id: session_id,
                     reconcile: true,
                     opening: true,
+                    confirmed: false,
+                    last_poll: Instant::now(),
                     fenced: current.revision != at_open,
                     pending: None,
                 });
@@ -454,6 +505,7 @@ fn run_live_link(
             }
             match result {
                 Ok(events) => {
+                    current.live.as_mut().unwrap().last_poll = Instant::now();
                     if events.is_empty() && current.revision == polled_at {
                         // Drain the transport fence for future packets only. A
                         // queued candidate still needs its own verification.

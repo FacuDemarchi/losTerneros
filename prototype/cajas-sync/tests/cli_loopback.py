@@ -86,10 +86,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Caja:
-    def __init__(self, server, live):
+    def __init__(self, server, live, pilot):
         self.base = f"http://127.0.0.1:{server.server_port}"
         args = [BINARY, "--base", self.base, "--store", "fixture", "--name", "Test"]
-        self.proc = subprocess.Popen(args + ([] if live else ["--no-live"]),
+        args += ([] if live else ["--no-live"]) + (["--pilot-catalog"] if pilot else [])
+        self.proc = subprocess.Popen(args,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, encoding="utf-8")
         self.lines = queue.Queue()
@@ -139,7 +140,7 @@ class Caja:
 
 
 @contextmanager
-def loopback(live, opening_status=None):
+def loopback(live, opening_status=None, pilot=False):
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.config = (200, 10, None)
         server.errors, server.gets, server.packets = (queue.Queue() for _ in range(3))
@@ -152,7 +153,7 @@ def loopback(live, opening_status=None):
         worker.start()
         caja = None
         try:
-            caja = Caja(server, live)
+            caja = Caja(server, live, pilot)
             yield caja, server, gate
             if not server.errors.empty():
                 raise AssertionError(server.errors.get_nowait())
@@ -189,6 +190,52 @@ class CliLoopback(unittest.TestCase):
              "pid": caja.proc.pid, **({"afterReconnect": False} if live else {})},
         ]:
             self.assertEqual(caja.next(TIMEOUT), expected)
+
+    def test_pilot_reads_only_confirmed_catalog_for_its_store(self):
+        with loopback(live=True, opening_status=200, pilot=True) as (caja, server, gate):
+            self.initial(caja, live=True)
+            self.assertEqual([server.gets.get(timeout=TIMEOUT) for _ in range(2)], [200, 200])
+
+            def read_catalog(request_id, categories):
+                caja.send(f"catalog {request_id}\n")
+                self.assertEqual(caja.next(TIMEOUT), {
+                    "caja": "Test", "event": "pilot_catalog", "pid": caja.proc.pid,
+                    "store": "fixture", "requestId": request_id, "categories": categories,
+                })
+
+            read_catalog(1, None)  # Initial GET alone does not confirm the live bootstrap.
+            gate.set()
+            self.assertEqual(caja.next(TIMEOUT), self.report(caja, "resync", GET, 10, []))
+            read_catalog(2, catalog(10)["categories"])
+            foreign = {**catalog(1), "storeId": "another-store"}
+            server.packets.put("42" + json.dumps(["config_updated", foreign]))
+            self.assertEqual(caja.next(TIMEOUT), {
+                **self.report(caja, "live", SOCKET, 10, []), "foreignStore": "another-store",
+            })
+            read_catalog(3, catalog(10)["categories"])
+            server.packets.put("42" + json.dumps(["config_updated", catalog(10000)]))
+            self.assertEqual(caja.next(TIMEOUT), self.report(caja, "live", SOCKET, 10000, [
+                {"productId": "item", "from": 10, "to": 10000},
+            ]))
+            read_catalog(4, catalog(10000)["categories"])
+            caja.send("partition\n")
+            self.assertEqual(caja.next(TIMEOUT), {
+                "caja": "Test", "event": "partitioned", "pid": caja.proc.pid,
+            })
+            read_catalog(5, None)
+            caja.send("quit\n")
+            self.assertEqual(caja.finish(), ([], 0, ""))
+            self.assertTrue(server.gets.empty(), "catalog query triggered a backend GET")
+
+    def test_catalog_command_is_not_enabled_by_default(self):
+        with loopback(live=False) as (caja, server, _):
+            self.initial(caja, live=False)
+            self.assertEqual(server.gets.get(timeout=TIMEOUT), 200)
+            caja.send("catalog 1\nquit\n")
+            self.assertEqual(caja.finish(), ([{
+                "caja": "Test", "event": "unknown_command", "detail": "catalog 1",
+            }], 0, ""))
+            self.assertTrue(server.gets.empty())
 
     def config_error(self):
         return {"caja": "Test", "event": "error", "stage": "resync",

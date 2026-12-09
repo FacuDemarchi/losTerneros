@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
-import { Routes, Route } from 'react-router-dom'
+import { Routes, Route, useLocation } from 'react-router-dom'
 import { useLocalStorage } from './hooks/useLocalStorage'
-import { POSPage } from './pages/POSPage'
+import { PilotPOSPage, POSPage } from './pages/POSPage'
 import { ConfigPage } from './pages/ConfigPage'
 import { api } from './services/api'
 import { io } from 'socket.io-client'
@@ -11,6 +11,19 @@ import './App.css'
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001'
 
 function App() {
+  const { pathname } = useLocation()
+  const loopback = window.location.origin.startsWith('http://127.0.0.1:')
+  if (import.meta.env.VITE_CAJA_PILOT === 'local') {
+    return loopback && pathname === '/caja-local' ? <PilotPOSPage local /> : null
+  }
+  if (import.meta.env.VITE_CAJA_PILOT === '1' && loopback &&
+      pathname === '/piloto-caja') {
+    return <PilotPOSPage />
+  }
+  return <StandardApp />
+}
+
+function StandardApp() {
   const [categories, setCategories] = useLocalStorage<Category[]>('pos-categories-v2', [])
   // Iniciamos siempre en 'loading' para garantizar sincronización
   const [status, setStatus] = useState<'loading' | 'ready' | 'error' | 'offline'>('loading')
