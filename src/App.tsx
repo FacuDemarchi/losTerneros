@@ -167,6 +167,7 @@ function StandardApp() {
           element={
             <ConfigPage 
               categories={categories} 
+              onStoreCatalogLoaded={setCategories}
               onUpdateCategory={handleUpdateCategory} 
               onUpdateCategories={handleUpdateCategories}
             />
