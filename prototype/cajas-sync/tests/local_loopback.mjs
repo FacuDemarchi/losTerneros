@@ -1,6 +1,6 @@
 // Browser + actual launcher/Rust, with only an explicitly provisioned disposable catalog.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
@@ -21,14 +21,14 @@ const categories = pricePerUnit => ['Vacuno', ...Array.from({ length: 12 }, (_, 
     name: i ? `Producto ${i}` : 'Corte prueba', pricePerUnit, unitType: 'weight' }] }))
 const provision = pricePerUnit => writeFile(catalog, JSON.stringify({ storeId: 'local-prueba', categories: categories(pricePerUnit) }))
 let app, driver, browser, web, backend
-async function start() {
+async function start(args = ['--local', data], ready = /^Caja local: (http:\/\/127\.0\.0\.1:\d+\/caja-local)$/m) {
   let output = '', errors = ''
-  app = spawn(process.execPath, [script, binary, '--local', data, '0'], { cwd: scratch })
+  app = spawn(process.execPath, [script, binary, ...args, '0'], { cwd: scratch })
   app.stdout.on('data', part => { output += part })
   app.stderr.on('data', part => { errors += part })
   return until(() => {
     assert.equal(app.exitCode, null, `La caja no arrancó: ${errors}`)
-    return output.match(/^Caja local: (http:\/\/127\.0\.0\.1:\d+\/caja-local)$/m)?.[1]
+    return output.match(ready)?.[1]
   })
 }
 async function stop() {
@@ -209,7 +209,9 @@ try {
 
   // Standard cashier keeps its web catalog/controls and never calls the local ticket endpoint.
   const { startPilot } = await import(pathToFileURL(join(scratch, script)))
+  let backendRequests = 0
   backend = createServer((req, res) => {
+    backendRequests++
     if (web && req.headers.origin === web.url) res.setHeader('Access-Control-Allow-Origin', web.url)
     if (req.method === 'OPTIONS') return res.writeHead(204, {
       'Access-Control-Allow-Methods': 'GET', 'Access-Control-Allow-Headers': 'Content-Type, bypass-tunnel-reminder',
@@ -219,6 +221,12 @@ try {
     res.writeHead(content ? 200 : 404, { 'Content-Type': 'application/json' }).end(JSON.stringify(content))
   })
   await new Promise(done => backend.listen(0, '127.0.0.1', done))
+  const rejected = [['--local', data], [String(backend.address().port), 'web-fixture']].map(args =>
+    spawnSync(process.execPath, [script, binary, ...args, '0', 'extra'], { cwd: scratch, encoding: 'utf8', timeout: 10000 }))
+  const usage = 'Uso: node prototype/cajas-sync/scripts/pilot.mjs BINARIO_CAJA --local DIR_DATOS PUERTO_WEB\n  o: node prototype/cajas-sync/scripts/pilot.mjs BINARIO_CAJA PUERTO_BACKEND LOCAL PUERTO_WEB\n'
+  assert.deepEqual(rejected.map(({ status, stdout, stderr }) => [status, stdout, stderr]), [[2, '', usage], [2, '', usage]])
+  assert.deepEqual([backendRequests, await history(), await readFile(catalog, 'utf8')],
+    [0, [card, cash, legacy], JSON.stringify({ storeId: 'local-prueba', categories: categories(12000) })])
   web = await startPilot({ binary, backendPort: backend.address().port, store: 'web-fixture' })
   await browser.goto(web.url)
   await browser.click('.product-button')
@@ -230,6 +238,9 @@ try {
   assert.deepEqual(await texts('.mobile-ticket-actions button'), ['Cerrar Cliente', 'Tiquet B', 'Tiquet A'])
   assert.deepEqual(await browser.run("return performance.getEntriesByType('resource').filter(e => e.name.includes('/__caja/')).map(e => e.name)"), [])
   console.log('6. PRESERVE: caja web usa su catálogo, total de $1.500 y cierres originales, sin llamadas a caja local')
+  await stop()
+  assert(await start([String(backend.address().port), 'web-fixture'], /^Caja piloto: (http:\/\/127\.0\.0\.1:\d+)\/piloto-caja \| Dueño: \1\/config$/m))
+  console.log('7. CLI: ambos modos rechazan argumentos sobrantes y conservan los arranques válidos')
 } finally {
   try { await browser?.close() } finally {
     driver?.kill()

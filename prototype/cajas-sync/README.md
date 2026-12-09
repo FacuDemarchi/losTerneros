@@ -130,6 +130,7 @@ El lanzador también admite un backend local descartable explícito, si ya exist
 node prototype/cajas-sync/scripts/pilot.mjs "$target/debug/caja" PUERTO_BACKEND LOCAL PUERTO_WEB
 ```
 
+En ambos modos, los argumentos sobrantes muestran el uso y salen con código `2` sin arrancar.
 No apuntar al backend real ni a un túnel. El dueño sigue usando su ruta `/config`
 y el mecanismo de autenticación del backend elegido. El lanzador compila en
 memoria y escucha solo en `127.0.0.1`. Sirve el bundle y `GET /__caja/catalog`,

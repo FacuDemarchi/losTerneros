@@ -159,7 +159,7 @@ export async function startPilot({ binary, backendPort, store, port = 0 }) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [binary, backendPort, store, port] = process.argv.slice(2)
-  if (!binary || !backendPort || !store || !port ||
+  if (process.argv.length !== 6 || !binary || !backendPort || !store || !port ||
       (backendPort === '--local' && (!/^\d+$/.test(port) || Number(port) > 65535))) {
     console.error('Uso: node prototype/cajas-sync/scripts/pilot.mjs BINARIO_CAJA --local DIR_DATOS PUERTO_WEB\n  o: node prototype/cajas-sync/scripts/pilot.mjs BINARIO_CAJA PUERTO_BACKEND LOCAL PUERTO_WEB')
     process.exitCode = 2
