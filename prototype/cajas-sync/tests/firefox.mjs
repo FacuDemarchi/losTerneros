@@ -13,7 +13,7 @@ export async function until(probe) {
   assert.fail('No se cumplió la condición de la prueba')
 }
 
-export async function launchFirefox(scratch, registerDriver) {
+export async function launchFirefox(scratch, registerDriver, { startupTimeoutMs = 8000 } = {}) {
   const portProbe = createServer()
   await new Promise(done => portProbe.listen(0, '127.0.0.1', done))
   const port = portProbe.address().port
@@ -29,9 +29,9 @@ export async function launchFirefox(scratch, registerDriver) {
     try { return (await fetch(`${url}/status`)).ok } catch { return false }
   })
   let session = ''
-  const command = async (path, body, method = body ? 'POST' : 'GET') => {
+  const command = async (path, body, method = body ? 'POST' : 'GET', timeoutMs = 8000) => {
     const response = await fetch(`${url}${session}${path}`, { method,
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
     })
     const { value } = await response.json()
     if (value?.error === 'no such element') return null
@@ -47,7 +47,7 @@ export async function launchFirefox(scratch, registerDriver) {
       'extensions.update.enabled': false, 'extensions.systemAddon.update.enabled': false,
       'browser.newtabpage.enabled': false, 'messaging-system.rsexperimentloader.enabled': false,
     } },
-  } } })
+  } } }, 'POST', startupTimeoutMs)
   session = `/session/${started.sessionId}`
   const element = async css => `/element/${Object.values(await until(() => command('/element', { using: 'css selector', value: css })))[0]}`
   await command('/window/rect', { width: 1280, height: 800 })

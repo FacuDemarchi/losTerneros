@@ -55,7 +55,8 @@ try {
     assets.set(html ? '/config' : `/${item.fileName}`, { type: html ? 'text/html' : item.fileName.endsWith('.css') ? 'text/css' : 'application/javascript',
       body: item.type === 'chunk' ? item.code : item.source })
   }
-  browser = await launchFirefox(scratch, p => { driver = p })
+  // A cold Firefox profile can take longer to start on a hosted runner.
+  browser = await launchFirefox(scratch, p => { driver = p }, { startupTimeoutMs: process.env.GITHUB_ACTIONS === 'true' ? 45000 : 8000 })
   const login = async () => { await browser.goto(`${origin}/config`); await browser.click('.login-btn') }
   const price = '.config-table input[type=number]'
   const waitPrice = expected => until(async () => await browser.run(
