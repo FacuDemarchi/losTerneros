@@ -1,0 +1,6 @@
+#!/bin/sh
+if [ "$#" -ne 0 ]; then
+    printf '%s\n' 'Uso: abrir-caja' >&2
+    exit 2
+fi
+exec /usr/bin/python3 -B "$(dirname -- "$0")/caja-window.py"
